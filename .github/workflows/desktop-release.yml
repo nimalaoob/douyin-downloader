@@ -107,6 +107,43 @@ jobs:
         shell: pwsh
         run: Get-ChildItem desktop/release | Format-Table Name, Length
 
+      - name: Silent install + launch smoke test
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP "DouzyInstall"
+          $setup = Get-ChildItem "desktop/release/Douzy-Personal-Setup-*.exe" | Select-Object -First 1
+          if (-not $setup) { throw "installer missing" }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S", "/D=$installDir" -PassThru -Wait
+          Write-Host "installer exit code: $($p.ExitCode)"
+          if (-not (Test-Path $installDir)) { throw "install dir missing: $installDir" }
+          Get-ChildItem $installDir | Format-Table Name, Length
+          $appExe = Join-Path $installDir "Douzy Personal.exe"
+          $asar = Join-Path $installDir "resources/app.asar"
+          $sc = Join-Path $installDir "resources/sidecar/douzy-sidecar.exe"
+          foreach ($f in @($appExe, $asar, $sc)) {
+            if (-not (Test-Path $f)) { throw "installed file missing: $f" }
+            Write-Host "installed ok: $f ($((Get-Item $f).Length) bytes)"
+          }
+          # launch; the shell spawns the sidecar and writes its startup line to logs/sidecar.log
+          Start-Process -FilePath $appExe
+          Start-Sleep -Seconds 35
+          $dataDir = Join-Path $env:APPDATA "Douzy Personal"
+          Write-Host "data dir: $dataDir"
+          $sidecarLog = Join-Path $dataDir "logs/sidecar.log"
+          $mainLog = Join-Path $dataDir "logs/main.log"
+          if (Test-Path $mainLog) { Write-Host "--- main.log ---"; Get-Content $mainLog -Tail 15 }
+          if (Test-Path $sidecarLog) {
+            Write-Host "--- sidecar.log ---"
+            Get-Content $sidecarLog -TotalCount 10
+            $ready = Select-String -Path $sidecarLog -Pattern '"event": "listening"' -Quiet
+            if ($ready) { Write-Host "LAUNCH SMOKE OK: sidecar listening" } else { Write-Host "::warning::sidecar listening line not found"; Get-Content $sidecarLog -Tail 20 }
+          } else {
+            Write-Host "::warning::sidecar.log not found after launch"
+          }
+          Get-Process | Where-Object { $_.ProcessName -match "Douzy|douzy-sidecar" } | Format-Table ProcessName, Id
+          Get-Process -Name "Douzy Personal" -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process -Name "douzy-sidecar" -ErrorAction SilentlyContinue | Stop-Process -Force
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:

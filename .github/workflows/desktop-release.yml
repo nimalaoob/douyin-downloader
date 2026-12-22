@@ -1,6 +1,11 @@
 name: Build Desktop (Windows)
 
 on:
+  push:
+    branches: [feat/desktop-personal, main]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
     inputs:
       tag:
@@ -115,7 +120,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.event.inputs.tag }}".Trim()
-          if (-not $tag) { $tag = "desktop-v0.1.0" }
+          if (-not $tag) { $tag = "desktop-v0.1.0-r${{ github.run_number }}" }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Publish GitHub Release

@@ -141,6 +141,18 @@ jobs:
             Write-Host "::warning::sidecar.log not found after launch"
           }
           Get-Process | Where-Object { $_.ProcessName -match "Douzy|douzy-sidecar" } | Format-Table ProcessName, Id
+          if (Test-Path $mainLog) {
+            $probeLine = Select-String -Path $mainLog -Pattern 'renderer loaded: ' | Select-Object -Last 1
+            if (-not $probeLine) { throw "renderer probe missing from main.log" }
+            Write-Host "probe: $($probeLine.Line)"
+            $m = [regex]::Match($probeLine.Line, '"rootChildren":(\d+)')
+            if (-not $m.Success -or [int]$m.Groups[1].Value -lt 1) { throw "renderer did not mount (rootChildren=$($m.Groups[1].Value))" }
+            $bad = Select-String -Path $mainLog -Pattern 'renderer fail-load|renderer console error' | Select-Object -Last 5
+            if ($bad) { Write-Host "--- renderer errors ---"; $bad | ForEach-Object { Write-Host $_.Line }; throw "renderer reported errors" }
+            Write-Host "RENDER SMOKE OK: React mounted into #root, no console errors"
+          } else {
+            throw "main.log missing at $mainLog"
+          }
           Get-Process -Name "Douzy Personal" -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Process -Name "douzy-sidecar" -ErrorAction SilentlyContinue | Stop-Process -Force
 

@@ -175,6 +175,29 @@ function createMainWindow() {
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.on('closed', () => { mainWindow = null; });
+  // Diagnostics for the packaged build: surface renderer load failures, console
+  // errors and a one-line probe proving React actually mounted into #root.
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => logMain(`renderer fail-load code=${code} desc=${desc} url=${url}`));
+  mainWindow.webContents.on('console-message', (...args) => {
+    const first = args[0];
+    const evt = first && typeof first === 'object' && 'level' in first
+      ? first
+      : { level: args[1], message: args[2], line: args[3], sourceId: args[4] };
+    const lvl = String(evt.level);
+    if (lvl === 'error' || lvl === '3') {
+      logMain(`renderer console error: ${String(evt.message || '').slice(0, 500)} (${evt.sourceId || ''}:${evt.line || 0})`);
+    }
+  });
+  mainWindow.webContents.on('did-finish-load', async () => {
+    try {
+      const probe = await mainWindow.webContents.executeJavaScript(
+        "(() => { const r = document.getElementById('root'); return { href: location.href, title: document.title, rootChildren: r ? r.children.length : -1, textLength: r ? (r.innerText || '').length : 0 }; })()"
+      );
+      logMain(`renderer loaded: ${JSON.stringify(probe)}`);
+    } catch (err) {
+      logMain(`renderer probe error: ${err && err.message}`);
+    }
+  });
   if (isDev && process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {

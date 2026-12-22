@@ -11,7 +11,8 @@
  */
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu, protocol, net } = require('electron');
+const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -22,6 +23,12 @@ const LOGIN_PARTITION = 'persist:douyin-login';
 const REQUIRED_COOKIES = ['sessionid_ss', 'ttwid', 'passport_csrf_token'];
 const FRESH_LOGIN_COOKIES = ['sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt'];
 const CAPTURE_SETTLE_MS = 400;
+
+// Custom "app://" scheme so the renderer is served with a real origin (file://
+// blocks ES module scripts and stylesheets under CORS rules).
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
 
 app.setName('Douzy Personal');
 const gotLock = app.requestSingleInstanceLock();
@@ -171,7 +178,7 @@ function createMainWindow() {
   if (isDev && process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'ui', 'dist', 'index.html'));
+    mainWindow.loadURL('app://bundle/index.html');
   }
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -409,9 +416,26 @@ app.on('second-instance', () => {
   }
 });
 
+function registerAppProtocol() {
+  const distDir = path.join(__dirname, '..', 'ui', 'dist');
+  protocol.handle('app', (request) => {
+    try {
+      const url = new URL(request.url);
+      let rel = decodeURIComponent(url.pathname);
+      if (!rel || rel === '/') rel = '/index.html';
+      const target = path.normalize(path.join(distDir, rel));
+      if (!target.startsWith(distDir)) return new Response('forbidden', { status: 403 });
+      return net.fetch(pathToFileURL(target).toString());
+    } catch (err) {
+      return new Response(String(err), { status: 500 });
+    }
+  });
+}
+
 app.whenReady().then(async () => {
   ensureDataDir();
   Menu.setApplicationMenu(null);
+  registerAppProtocol();
   registerIpc();
   createMainWindow();
   try {

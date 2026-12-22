@@ -192,7 +192,7 @@ def build_app(config: ConfigLoader) -> FastAPI:
             pass
 
     app = FastAPI(title="Douzy Personal Desktop API", version="0.1.0", lifespan=lifespan)
-    # The renderer runs on file:// (Origin: null) and talks to this loopback
+    # The renderer runs on the app:// scheme and talks to this loopback
     # service with a per-launch bearer token handed over by the Electron main
     # process. No cookies are used for API auth, so a permissive CORS policy
     # does not widen exposure beyond the loopback interface.
@@ -206,7 +206,8 @@ def build_app(config: ConfigLoader) -> FastAPI:
     @app.middleware("http")
     async def _bearer_guard(request: Request, call_next):
         expected = os.environ.get("DOUYIN_SIDECAR_TOKEN") or ""
-        if expected and request.url.path.startswith("/api/"):
+        # CORS preflight carries no Authorization header; let CORSMiddleware answer it.
+        if expected and request.url.path.startswith("/api/") and request.method != "OPTIONS":
             auth = request.headers.get("authorization") or ""
             if auth != f"Bearer {expected}":
                 from fastapi.responses import JSONResponse

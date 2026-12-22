@@ -1,0 +1,7 @@
+# build outputs / installed deps
+node_modules/
+ui/dist/
+dist/
+release/
+__pycache__/
+*.pyc

@@ -1,0 +1,66 @@
+{
+  "name": "douzy-personal",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Douzy Personal — 个人专用抖音下载桌面端",
+  "author": "nimalaoob",
+  "license": "MIT",
+  "main": "electron/main.js",
+  "scripts": {
+    "build:ui": "vite build ui",
+    "start": "electron .",
+    "build": "npm run build:ui && electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.7.0",
+    "electron": "44.11.5",
+    "electron-builder": "26.15.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "vite": "5.4.21"
+  },
+  "build": {
+    "appId": "io.github.nimalaoob.douzy-personal",
+    "productName": "Douzy Personal",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "ui/dist/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker",
+      "artifactName": "Douzy-Personal-${version}-win-x64-setup.${ext}",
+      "extraResources": [
+        {
+          "from": "dist/douzy-sidecar",
+          "to": "sidecar"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Douzy Personal",
+      "artifactName": "Douzy-Personal-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

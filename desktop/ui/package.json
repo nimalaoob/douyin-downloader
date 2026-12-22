@@ -1,0 +1,22 @@
+{
+  "name": "douzy-personal",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Douzy Personal — 个人专用抖音下载桌面端",
+  "author": "nimalaoob",
+  "main": "../electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "electron ../electron/main.js"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11",
+    "@vitejs/plugin-react": "^4.3.4"
+  }
+}

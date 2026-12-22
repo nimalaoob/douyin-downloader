@@ -1,0 +1,10 @@
+name: desktop-probe
+on:
+  push:
+    branches: [feat/desktop-personal]
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - run: echo "probe ok"

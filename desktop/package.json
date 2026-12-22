@@ -50,7 +50,8 @@
           "from": "dist/douzy-sidecar",
           "to": "sidecar"
         }
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "nsis": {
       "oneClick": false,

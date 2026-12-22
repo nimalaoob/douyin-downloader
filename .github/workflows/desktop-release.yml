@@ -169,7 +169,10 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.event.inputs.tag }}".Trim()
-          if (-not $tag) { $tag = "desktop-v0.1.0-r${{ github.run_number }}" }
+          if (-not $tag) {
+            $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+            $tag = "desktop-v$version"
+          }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Publish GitHub Release
@@ -177,6 +180,7 @@ jobs:
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: Douzy Personal ${{ steps.tag.outputs.tag }}
+          overwrite_on_same_tag: true
           body: |
             Douzy Personal — 个人专用抖音下载桌面端 (Windows x64)
 

@@ -11,8 +11,7 @@
  */
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu, protocol, net } = require('electron');
-const { pathToFileURL } = require('node:url');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Menu, protocol } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -440,16 +439,45 @@ app.on('second-instance', () => {
 });
 
 function registerAppProtocol() {
+  // Serve the built renderer from ui/dist (inside app.asar when packaged).
+  // Reading with fs keeps asar support; net.fetch(file://) does not read asar.
   const distDir = path.join(__dirname, '..', 'ui', 'dist');
+  const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.map': 'application/json; charset=utf-8',
+  };
   protocol.handle('app', (request) => {
     try {
       const url = new URL(request.url);
       let rel = decodeURIComponent(url.pathname);
       if (!rel || rel === '/') rel = '/index.html';
       const target = path.normalize(path.join(distDir, rel));
-      if (!target.startsWith(distDir)) return new Response('forbidden', { status: 403 });
-      return net.fetch(pathToFileURL(target).toString());
+      if (target !== distDir && !target.startsWith(distDir + path.sep)) {
+        return new Response('forbidden', { status: 403 });
+      }
+      let body;
+      try {
+        body = fs.readFileSync(target);
+      } catch (err) {
+        logMain(`app:// 404 ${rel}`);
+        return new Response('not found', { status: 404 });
+      }
+      const type = MIME[path.extname(target).toLowerCase()] || 'application/octet-stream';
+      return new Response(body, { status: 200, headers: { 'Content-Type': type, 'Cache-Control': 'no-cache' } });
     } catch (err) {
+      logMain(`app:// error ${err && err.message}`);
       return new Response(String(err), { status: 500 });
     }
   });

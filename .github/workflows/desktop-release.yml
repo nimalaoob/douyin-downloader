@@ -1,0 +1,133 @@
+name: Build Desktop (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create (optional, e.g. desktop-v0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install sidecar dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install "fastapi>=0.100" "uvicorn>=0.23" "pydantic>=2.0"
+          python -m pip install pyinstaller==6.22.3
+          # sidecar smoke test on the runner before freezing
+          python -c "import fastapi, uvicorn, aiosqlite, aiohttp, httpx, gmssl, imageio_ffmpeg; print('deps ok')"
+          python -c "import desktop.server.app as a; app=a.build_app(__import__('config').ConfigLoader('smoke-config.yml')); print('app ok', len(app.routes))"
+
+      - name: Build sidecar (PyInstaller, onedir)
+        run: |
+          pyinstaller --noconfirm --clean --distpath desktop/dist --workpath build/pyinstaller desktop/build/sidecar.spec
+
+      - name: Verify sidecar exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "desktop/dist/douzy-sidecar/douzy-sidecar.exe")) {
+            throw "sidecar exe missing"
+          }
+          Get-ChildItem desktop/dist/douzy-sidecar | Select-Object -First 10 | Format-Table Name, Length
+
+      - name: Frozen sidecar smoke test
+        shell: pwsh
+        run: |
+          $env:DOUYIN_SIDECAR_TOKEN = "ci-smoke-token"
+          $cfg = Join-Path $env:RUNNER_TEMP "smoke-config.yml"
+          $out = Join-Path $env:RUNNER_TEMP "sidecar-out.log"
+          $err = Join-Path $env:RUNNER_TEMP "sidecar-err.log"
+          $p = Start-Process -FilePath "desktop/dist/douzy-sidecar/douzy-sidecar.exe" `
+            -ArgumentList "--serve","--serve-host","127.0.0.1","--serve-port","0","--config",$cfg `
+            -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          $port = $null
+          for ($i = 0; $i -lt 90; $i++) {
+            Start-Sleep -Seconds 2
+            if (Test-Path $out) {
+              $line = Get-Content $out -TotalCount 1 -ErrorAction SilentlyContinue
+              if ($line -match '"port"') {
+                try { $port = ($line | ConvertFrom-Json).port } catch {}
+                if ($port) { break }
+              }
+            }
+            if ($p.HasExited) { break }
+          }
+          if (-not $port) {
+            Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw "sidecar did not announce a port"
+          }
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/health" -Headers @{ Authorization = "Bearer ci-smoke-token" }
+          if ($health.status -ne "ok") { throw "health check failed" }
+          $code = 0
+          try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/v1/health" -UseBasicParsing | Out-Null } catch { $code = $_.Exception.Response.StatusCode.value__ }
+          if ($code -ne 401) { throw "unauthenticated request should return 401, got $code" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "sidecar smoke ok on port $port"
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install desktop deps
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build UI
+        working-directory: desktop
+        run: npx vite build ui
+
+      - name: Package installer (NSIS x64)
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: List artifacts
+        shell: pwsh
+        run: Get-ChildItem desktop/release | Format-Table Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: douzy-personal-windows
+          path: |
+            desktop/release/*.exe
+          if-no-files-found: error
+
+      - name: Resolve tag
+        id: tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}".Trim()
+          if (-not $tag) { $tag = "desktop-v0.1.0" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Douzy Personal ${{ steps.tag.outputs.tag }}
+          body: |
+            Douzy Personal — 个人专用抖音下载桌面端 (Windows x64)
+
+            安装：运行 `Douzy-Personal-Setup-0.1.0.exe`，按向导安装后从桌面/开始菜单启动。
+            首次使用：左下角账号 → 扫码登录抖音，然后在「链接任务」粘贴链接下载。
+          files: |
+            desktop/release/Douzy-Personal-Setup-*.exe
+          fail_on_unmatched_files: true

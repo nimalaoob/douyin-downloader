@@ -56,7 +56,9 @@ Electron `userData` 目录（Windows 默认 `%APPDATA%\Douzy Personal`）：
   `/self`、`/jobs*`（实时进度/取消/重试/删除）、`/history*`、`/following*`、
   `/my-content/*` 等接口；令牌校验中间件保护所有 `/api/` 路由。
 - **React 界面**（`desktop/ui`）：React 18 + Vite 5，单页应用，构建产物
-  `desktop/ui/dist` 由 Electron 以 `file://` 加载；主题变量对齐参考实现
+  `desktop/ui/dist` 打包进 `app.asar`，由 Electron 通过自定义的 `app://bundle/…`
+  协议提供服务（`file://` 会被 CORS 拦掉 ES module 脚本与样式），资源用
+  `fs.readFileSync` 读取以兼容 asar；主题变量对齐参考实现
   （浅色 `#F9F7F2` / `#F4F1E9` / `#FFFEFB`，深色 `#191A29` / `#141623` / `#202333`，
   粉 `#FFBAD4` / 青 `#8BE3E2` / 天蓝 `#A9D7FF`）。
 
@@ -73,4 +75,9 @@ npx electron .         # 开发模式启动（使用仓库 .venv 的 python 跑�
 Windows 侧车与安装包的构建在 GitHub Actions 上完成（`.github/workflows/desktop-release.yml`）：
 推送 `desktop/**` 到 `feat/desktop-personal`/`main` 或手动 `workflow_dispatch` 触发，
 流程依次为：装依赖 → PyInstaller 打包侧车 → 冻结侧车冒烟测试（健康检查 + 无令牌 401）
-→ 构建 UI → electron-builder NSIS → 上传安装包产物 → 发布 GitHub Release。
+→ 构建 UI → electron-builder NSIS → 静默安装（`/S /D=…`）并启动 → 校验已安装文件、
+侧车 `{"event":"listening"}` 日志以及渲染进程确实把 React 挂载进 `#root` 且无
+console error → 上传安装包产物 → 发布 GitHub Release。
+
+AI 自动化（Actions `windows-latest`）只验证安装/启动/渲染，无法代替扫码登录；
+真实下载需要在本机客户端里扫码登录一次。

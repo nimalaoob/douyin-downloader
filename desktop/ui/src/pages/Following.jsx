@@ -1,11 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 
 export default function Following({ push, loggedIn, openLogin }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [pages, setPages] = useState(5);
-  const [done, setDone] = useState(false);
+  const [syncedAt, setSyncedAt] = useState(null);
+
+  // Load the last synced list from the sidecar cache so switching pages or
+  // restarting the app keeps the synced result on screen.
+  useEffect(() => {
+    let alive = true;
+    api.followingGet().then((res) => {
+      if (!alive) return;
+      if (res && Array.isArray(res.items) && res.items.length) setItems(res.items);
+      if (res && res.synced_at) setSyncedAt(res.synced_at);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   const sync = async () => {
     if (!loggedIn) { openLogin && openLogin(); return; }
@@ -14,7 +26,7 @@ export default function Following({ push, loggedIn, openLogin }) {
       const res = await api.followingSync(pages);
       if (res.ok) {
         setItems(res.items || []);
-        setDone(true);
+        setSyncedAt(res.synced_at || new Date().toISOString());
         push(`已获取 ${res.count || 0} 位关注的博主`);
       } else {
         push(res.error || '同步失败', 'bad');
@@ -45,7 +57,11 @@ export default function Following({ push, loggedIn, openLogin }) {
             {loading ? '获取中…' : loggedIn ? '同步关注列表' : '扫码登录后同步'}
           </button>
         </div>
-        {done && <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>共 {items.length} 位博主</div>}
+        {items.length > 0 && (
+          <div className="muted" style={{ fontSize: 11, marginTop: 8 }}>
+            共 {items.length} 位博主{syncedAt ? ` · 上次同步 ${String(syncedAt).replace('T', ' ').replace('Z', '')}` : ''}
+          </div>
+        )}
       </div>
 
       {items.length > 0 && (
@@ -63,7 +79,7 @@ export default function Following({ push, loggedIn, openLogin }) {
         </div>
       )}
 
-      {!done && items.length === 0 && (
+      {items.length === 0 && (
         <div className="card"><div className="empty"><div className="big">◎</div>同步后会在这里列出你关注的博主。</div></div>
       )}
     </div>

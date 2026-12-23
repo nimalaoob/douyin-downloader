@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, shellApi } from '../api.js';
 
 const STATUS_LABEL = {
   pending: '排队中', running: '下载中', success: '已完成', failed: '失败', cancelled: '已取消',
@@ -46,6 +46,19 @@ export default function TasksCenter({ jobs, push, navigate, refreshJobs, summary
   const remove = async (ids) => {
     try { await api.deleteJobs(ids); push('已删除任务记录'); refreshJobs(); }
     catch (err) { push('删除失败：' + err.message, 'bad'); }
+  };
+
+  const openFolder = async (j) => {
+    const dir = (j.output_dirs && j.output_dirs[0]) || j.last_output_dir;
+    if (!dir) return push('该任务暂无输出文件夹', 'bad');
+    const res = await shellApi.openPath(dir);
+    if (!res.ok) push(res.error || '打开文件夹失败', 'bad');
+  };
+  const playJob = async (j) => {
+    const dir = (j.output_dirs && j.output_dirs[0]) || j.last_output_dir;
+    if (!dir) return push('该任务暂无输出文件夹', 'bad');
+    const res = await shellApi.openMedia(dir);
+    if (!res.ok) push(res.error || '调用默认播放器失败', 'bad');
   };
 
   const selIds = Object.keys(selected).filter((k) => selected[k]);
@@ -120,8 +133,11 @@ export default function TasksCenter({ jobs, push, navigate, refreshJobs, summary
                 {active && <button className="btn small danger" onClick={() => cancel(j.job_id)}>取消</button>}
                 {j.status === 'failed' && <button className="btn small" onClick={() => retry(j.job_id)}>重试</button>}
                 {!active && <button className="btn small" onClick={() => remove([j.job_id])}>删除</button>}
-                {j.output_dirs && j.output_dirs.length > 0 && (
-                  <button className="btn small ghost" onClick={() => window.douzy && window.douzy.app.openPath(j.output_dirs[0])}>打开文件夹</button>
+                {((j.output_dirs && j.output_dirs.length > 0) || j.last_output_dir) && (
+                  <>
+                    <button className="btn small ghost" onClick={() => openFolder(j)}>打开文件夹</button>
+                    {j.status === 'success' && <button className="btn small ghost" onClick={() => playJob(j)}>播放</button>}
+                  </>
                 )}
               </div>
             </div>

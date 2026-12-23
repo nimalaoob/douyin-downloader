@@ -201,7 +201,7 @@ export default function App() {
             <button className="icon-btn" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} title="切换明暗外观">
               {theme === 'light' ? '🌙 深色' : '☀️ 浅色'}
             </button>
-            <span>v0.1.0</span>
+            <span>v0.1.1</span>
           </div>
         </div>
       </aside>

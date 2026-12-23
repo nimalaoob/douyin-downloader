@@ -34,8 +34,10 @@ from .jobs import DesktopJobManager
 
 logger = setup_logger("DesktopApp")
 
+VERSION = "0.1.1"
 REQUIRED_COOKIES = ("sessionid_ss", "ttwid", "passport_csrf_token")
 FRESH_LOGIN_COOKIES = ("sessionid", "sessionid_ss", "sid_guard", "sid_tt")
+MY_CONTENT_KINDS = ("likes", "collects", "collectmixes")
 
 
 # --------------------------------------------------------------------- models
@@ -102,6 +104,20 @@ class DesktopDeps:
         cookies = self.state.read_cookies() or config.get_cookies()
         if cookies:
             self.cookie_manager.set_cookies(cookies)
+        # The packaged sidecar runs with its cwd inside the install directory,
+        # so a relative download root (the default "./Downloaded/") would land
+        # in an unwritable/obscure place and produce relative file_path values
+        # that the desktop shell cannot open. Anchor relative roots to the
+        # per-user data directory and persist the absolute path.
+        try:
+            raw_path = str(config.get("path") or "").strip()
+            if raw_path and not Path(raw_path).expanduser().is_absolute():
+                anchored = str((self.state.data_dir / raw_path).resolve())
+                config.update(path=anchored)
+                config.save()
+                logger.info("anchored relative download path to %s", anchored)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("anchor download path failed: %s", exc)
 
     # fresh cookies always come from the state file written by Electron
     def cookies(self) -> Dict[str, str]:
@@ -147,6 +163,8 @@ def _normalize_aweme(item: Dict[str, Any]) -> Dict[str, Any]:
             break
     return {
         "aweme_id": str(item.get("aweme_id") or ""),
+        "mix_id": str(item.get("mix_id") or ""),
+        "mix_name": str(item.get("mix_name") or ""),
         "desc": item.get("desc") or "",
         "create_time": item.get("create_time") or 0,
         "author": {
@@ -167,6 +185,34 @@ def _normalize_aweme(item: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _normalize_mix(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Flatten one ``mix_infos`` entry from mix/listcollection."""
+    if not isinstance(item, dict):
+        return {}
+    if isinstance(item.get("mix_info"), dict):
+        item = {**item, **(item.get("mix_info") or {})}
+    statis = item.get("statis") if isinstance(item.get("statis"), dict) else {}
+    author = item.get("author") if isinstance(item.get("author"), dict) else {}
+    cover = ""
+    for key in ("mix_cover", "cover"):
+        block = item.get(key) or {}
+        urls = block.get("url_list") if isinstance(block, dict) else None
+        if isinstance(urls, list) and urls and isinstance(urls[0], str):
+            cover = urls[0]
+            break
+    return {
+        "mix_id": str(item.get("mix_id") or ""),
+        "mix_name": str(item.get("mix_name") or ""),
+        "desc": str(item.get("desc") or item.get("mix_desc") or ""),
+        "item_count": int(statis.get("updated_to_episode") or item.get("item_count") or 0),
+        "cover": cover,
+        "author": {
+            "nickname": author.get("nickname") or "",
+            "sec_uid": author.get("sec_uid") or "",
+        },
+    }
+
+
 def build_app(config: ConfigLoader) -> FastAPI:
     deps = DesktopDeps(config)
     state = deps.state
@@ -179,7 +225,24 @@ def build_app(config: ConfigLoader) -> FastAPI:
         try:
             db = await state.db()
             for row in await db.load_terminal_jobs(limit=200):
-                await state.add_job(_restore_job(row))
+                job = _restore_job(row)
+                dirs = list(job.get("output_dirs") or [])
+                if not dirs and job.get("job_id"):
+                    # jobs that predate the sidecar job-meta file: recover the
+                    # output folders from the aweme history rows written by
+                    # that same job.
+                    try:
+                        hist = await db.get_aweme_history(job_id=job["job_id"], size=200)
+                        for item in hist.get("items") or []:
+                            fp = item.get("file_path")
+                            if fp and fp not in dirs:
+                                dirs.append(fp)
+                    except Exception:  # noqa: BLE001
+                        pass
+                job["output_dirs"] = dirs
+                if dirs:
+                    job["last_output_dir"] = dirs[-1]
+                await state.add_job(job)
         except Exception as exc:  # noqa: BLE001
             logger.warning("restore jobs failed: %s", exc)
         yield
@@ -191,7 +254,7 @@ def build_app(config: ConfigLoader) -> FastAPI:
         except Exception:  # noqa: BLE001
             pass
 
-    app = FastAPI(title="Douzy Personal Desktop API", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Douzy Personal Desktop API", version=VERSION, lifespan=lifespan)
     # The renderer runs on the app:// scheme and talks to this loopback
     # service with a per-launch bearer token handed over by the Electron main
     # process. No cookies are used for API auth, so a permissive CORS policy
@@ -219,6 +282,8 @@ def build_app(config: ConfigLoader) -> FastAPI:
     app.state.jobs = jobs
 
     def _restore_job(row: Dict[str, Any]) -> Dict[str, Any]:
+        meta = state.get_job_meta(str(row.get("job_id") or "")) or {}
+        dirs = [d for d in (meta.get("output_dirs") or []) if isinstance(d, str) and d]
         return {
             "job_id": row.get("job_id"),
             "url": row.get("url"),
@@ -239,13 +304,13 @@ def build_app(config: ConfigLoader) -> FastAPI:
             "author_nickname": row.get("author_nickname"),
             "author_sec_uid": row.get("author_sec_uid"),
             "items": [],
-            "output_dirs": [],
+            "output_dirs": dirs,
         }
 
     # ------------------------------------------------------------------ meta
     @app.get("/api/v1/health")
     async def health() -> Dict[str, Any]:
-        return {"status": "ok", "version": "0.1.0", "time": now_iso(), "data_dir": str(state.data_dir)}
+        return {"status": "ok", "version": VERSION, "time": now_iso(), "data_dir": str(state.data_dir)}
 
     @app.get("/api/v1/capabilities")
     async def capabilities() -> Dict[str, Any]:
@@ -256,7 +321,7 @@ def build_app(config: ConfigLoader) -> FastAPI:
                 "following", "likes", "collects", "collect_mixes",
             ],
             "login_modes": ["qr"],
-            "version": "0.1.0",
+            "version": VERSION,
         }
 
     # --------------------------------------------------------------- cookies
@@ -579,6 +644,27 @@ def build_app(config: ConfigLoader) -> FastAPI:
         return {"ok": True}
 
     # --------------------------------------------------------- following etc.
+    def _read_sync_cache(key: str) -> Dict[str, Any]:
+        data = state.read_cache(key) or {}
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        return {
+            "items": items,
+            "count": len(items),
+            "cached": bool(data.get("synced_at")),
+            "synced_at": data.get("synced_at"),
+        }
+
+    def _write_sync_cache(key: str, items: List[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None) -> str:
+        synced_at = now_iso()
+        payload: Dict[str, Any] = {"items": items, "synced_at": synced_at}
+        if extra:
+            payload.update(extra)
+        try:
+            state.write_cache(key, payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("write cache %s failed: %s", key, exc)
+        return synced_at
+
     async def _sync_following(pages: int = 5) -> Dict[str, Any]:
         async with await _api_client(deps) as api_client:
             me = await api_client.get_self_info()
@@ -606,24 +692,45 @@ def build_app(config: ConfigLoader) -> FastAPI:
                 if nxt <= max_time or nxt == 0:
                     break
                 max_time = nxt
-            return {"ok": True, "items": items, "count": len(items), "self": {"nickname": me.get("nickname") or "", "sec_uid": sec_uid}}
+            synced_at = _write_sync_cache(
+                "following", items, {"self": {"nickname": me.get("nickname") or "", "sec_uid": sec_uid}}
+            )
+            return {
+                "ok": True, "items": items, "count": len(items), "cached": True, "synced_at": synced_at,
+                "self": {"nickname": me.get("nickname") or "", "sec_uid": sec_uid},
+            }
 
     @app.get("/api/v1/following/sync/status")
     async def following_sync_status() -> Dict[str, Any]:
-        return {"running": False, "last_sync": None}
+        cached = state.read_cache("following") or {}
+        return {"running": bool(state.sync_running.get("following")), "last_sync": cached.get("synced_at")}
 
     @app.get("/api/v1/following")
     async def get_following() -> Dict[str, Any]:
-        return {"items": [], "cached": False}
+        return _read_sync_cache("following")
 
     @app.post("/api/v1/following/sync")
     @app.post("/api/v1/following/sync-browser")
     async def following_sync(payload: Optional[SyncPayload] = None) -> Dict[str, Any]:
         pages = payload.pages if payload else 5
-        return await _sync_following(pages)
+        state.sync_running["following"] = True
+        try:
+            return await _sync_following(pages)
+        finally:
+            state.sync_running["following"] = False
+
+    @app.post("/api/v1/following/clear-cache")
+    @app.delete("/api/v1/following/cache")
+    async def following_clear() -> Dict[str, Any]:
+        return {"ok": True, "cleared": state.clear_cache("following")}
 
     # --------------------------------------------- my content (likes etc.)
+    def _my_content_key(kind: str) -> str:
+        return f"mycontent-{kind}"
+
     async def _sync_my_content(kind: str, pages: int) -> Dict[str, Any]:
+        if kind not in MY_CONTENT_KINDS:
+            return {"ok": False, "error": "unknown kind"}
         async with await _api_client(deps) as api_client:
             items: List[Dict[str, Any]] = []
             cursor = 0
@@ -632,35 +739,65 @@ def build_app(config: ConfigLoader) -> FastAPI:
                     page = await api_client.get_user_like("self", max_cursor=cursor, count=20)
                 elif kind == "collects":
                     page = await api_client.get_user_collection("self", max_cursor=cursor, count=20)
-                elif kind == "collectmixes":
-                    page = await api_client.get_user_collect_mix("self", max_cursor=cursor, count=12)
                 else:
-                    return {"ok": False, "error": "unknown kind"}
+                    page = await api_client.get_user_collect_mix("self", max_cursor=cursor, count=12)
                 batch = page.get("items") or []
-                items.extend(_normalize_aweme(a) for a in batch)
+                if kind == "collectmixes":
+                    items.extend(_normalize_mix(m) for m in batch if isinstance(m, dict))
+                else:
+                    items.extend(_normalize_aweme(a) for a in batch)
                 if not page.get("has_more"):
                     break
                 nxt = int(page.get("max_cursor") or 0)
                 if nxt == cursor:
                     break
                 cursor = nxt
-            return {"ok": True, "items": items, "count": len(items)}
+            # de-duplicate by aweme_id (or mix_id for collections) keeping order
+            seen: set = set()
+            unique: List[Dict[str, Any]] = []
+            for it in items:
+                key = it.get("aweme_id") or it.get("mix_id") or id(it)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                unique.append(it)
+            synced_at = _write_sync_cache(_my_content_key(kind), unique, {"kind": kind})
+            return {
+                "ok": True, "kind": kind, "items": unique, "count": len(unique),
+                "cached": True, "synced_at": synced_at,
+            }
 
     @app.get("/api/v1/my-content/{kind}")
     async def my_content(kind: str) -> Dict[str, Any]:
-        return {"items": [], "cached": False}
+        if kind not in MY_CONTENT_KINDS:
+            raise HTTPException(status_code=400, detail="unknown kind")
+        return _read_sync_cache(_my_content_key(kind))
 
     @app.post("/api/v1/my-content/{kind}/sync")
     async def my_content_sync(kind: str, payload: Optional[SyncPayload] = None) -> Dict[str, Any]:
-        return await _sync_my_content(kind, payload.pages if payload else 3)
+        if kind not in MY_CONTENT_KINDS:
+            raise HTTPException(status_code=400, detail="unknown kind")
+        state.sync_running[_my_content_key(kind)] = True
+        try:
+            return await _sync_my_content(kind, payload.pages if payload else 3)
+        finally:
+            state.sync_running[_my_content_key(kind)] = False
 
     @app.get("/api/v1/my-content/{kind}/sync/status")
     async def my_content_sync_status(kind: str) -> Dict[str, Any]:
-        return {"running": False, "kind": kind}
+        cached = state.read_cache(_my_content_key(kind)) or {}
+        return {
+            "running": bool(state.sync_running.get(_my_content_key(kind))),
+            "kind": kind,
+            "last_sync": cached.get("synced_at"),
+        }
 
     @app.post("/api/v1/my-content/{kind}/clear-cache")
+    @app.delete("/api/v1/my-content/{kind}/cache")
     async def my_content_clear(kind: str) -> Dict[str, Any]:
-        return {"ok": True}
+        if kind not in MY_CONTENT_KINDS:
+            raise HTTPException(status_code=400, detail="unknown kind")
+        return {"ok": True, "cleared": state.clear_cache(_my_content_key(kind))}
 
     return app
 

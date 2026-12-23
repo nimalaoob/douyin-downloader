@@ -3,6 +3,28 @@
 // without Electron) we fall back to a query-string override or localhost:8000.
 let cache = null;
 
+// Run an Electron shell action that returns {ok, error}. In a plain browser
+// (vite preview) fall back to opening the path/URL another way and always
+// report a concrete result so the UI can toast it.
+async function shellCall(fn, p) {
+  if (window.douzy && window.douzy.app && typeof window.douzy.app[fn] === 'function') {
+    try {
+      const res = await window.douzy.app[fn](p);
+      if (res && typeof res === 'object' && 'ok' in res) return res;
+      return res === true || res === '' ? { ok: true } : { ok: false, error: typeof res === 'string' ? res : '' };
+    } catch (err) {
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+  }
+  return { ok: false, error: '仅桌面客户端支持此操作' };
+}
+
+export const shellApi = {
+  openPath: (p) => shellCall('openPath', p),
+  showItemInFolder: (p) => shellCall('showItemInFolder', p),
+  openMedia: (p) => shellCall('openMedia', p),
+};
+
 export async function getSidecar() {
   if (cache) return cache;
   if (typeof window !== 'undefined' && window.douzy && window.douzy.app) {
@@ -78,5 +100,11 @@ export const api = {
   topAuthors: (days = 30, limit = 20) =>
     request('GET', `/api/v1/history/top-authors?days=${days}&limit=${limit}`),
   followingSync: (pages = 5) => request('POST', '/api/v1/following/sync', { pages }),
+  followingGet: () => request('GET', '/api/v1/following'),
+  followingClear: () => request('POST', '/api/v1/following/clear-cache'),
+  followingStatus: () => request('GET', '/api/v1/following/sync/status'),
   myContentSync: (kind, pages = 3) => request('POST', `/api/v1/my-content/${kind}/sync`, { pages }),
+  myContentGet: (kind) => request('GET', `/api/v1/my-content/${kind}`),
+  myContentClear: (kind) => request('POST', `/api/v1/my-content/${kind}/clear-cache`),
+  myContentStatus: (kind) => request('GET', `/api/v1/my-content/${kind}/sync/status`),
 };

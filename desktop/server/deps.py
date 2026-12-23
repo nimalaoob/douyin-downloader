@@ -32,6 +32,12 @@ class DesktopState:
         self.jobs_lock = asyncio.Lock()
         self.activity: List[Dict[str, Any]] = []
         self._db = None
+        # Persistent caches for synced account data (following / my-content)
+        # and per-job metadata (output dirs) so they survive page switches and
+        # sidecar restarts.
+        self.cache_dir = self.data_dir / "cache"
+        self.jobs_meta_file = self.data_dir / "jobs-meta.json"
+        self.sync_running: Dict[str, bool] = {}
 
     # ------------------------------------------------------------------ files
     def read_cookies(self) -> Dict[str, str]:
@@ -55,6 +61,84 @@ class DesktopState:
             self.cookie_file.unlink(missing_ok=True)
         except Exception as exc:  # noqa: BLE001
             logger.warning("clear cookies failed: %s", exc)
+
+    # ----------------------------------------------------------- json caches
+    def _cache_path(self, name: str) -> Path:
+        safe = "".join(ch for ch in str(name) if ch.isalnum() or ch in ("-", "_"))
+        return self.cache_dir / f"{safe}.json"
+
+    @staticmethod
+    def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+        if not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("read json %s failed: %s", path.name, exc)
+            return None
+
+    @staticmethod
+    def _write_json(path: Path, data: Dict[str, Any], *, indent: Optional[int] = 2) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def read_cache(self, name: str) -> Optional[Dict[str, Any]]:
+        return self._read_json(self._cache_path(name))
+
+    def write_cache(self, name: str, data: Dict[str, Any]) -> None:
+        self._write_json(self._cache_path(name), data)
+
+    def clear_cache(self, name: str) -> bool:
+        path = self._cache_path(name)
+        try:
+            path.unlink(missing_ok=True)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("clear cache %s failed: %s", name, exc)
+            return False
+
+    # -------------------------------------------------------------- job meta
+    def read_jobs_meta(self) -> Dict[str, Any]:
+        data = self._read_json(self.jobs_meta_file)
+        return data if isinstance(data, dict) else {}
+
+    def get_job_meta(self, job_id: str) -> Dict[str, Any]:
+        entry = self.read_jobs_meta().get(job_id)
+        return entry if isinstance(entry, dict) else {}
+
+    def update_job_meta(self, job_id: str, **fields: Any) -> None:
+        meta = self.read_jobs_meta()
+        entry = meta.get(job_id) if isinstance(meta.get(job_id), dict) else {}
+        entry.update(fields)
+        entry["updated_at"] = now_iso()
+        meta[job_id] = entry
+        if len(meta) > 500:
+            ordered = sorted(
+                meta.items(), key=lambda kv: str(kv[1].get("updated_at") or ""), reverse=True
+            )[:500]
+            meta = dict(ordered)
+        try:
+            self._write_json(self.jobs_meta_file, meta, indent=None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("write jobs meta failed: %s", exc)
+
+    def delete_jobs_meta(self, job_ids: List[str]) -> None:
+        meta = self.read_jobs_meta()
+        if not meta:
+            return
+        changed = False
+        for jid in job_ids or []:
+            if jid in meta:
+                del meta[jid]
+                changed = True
+        if changed:
+            try:
+                self._write_json(self.jobs_meta_file, meta, indent=None)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("write jobs meta failed: %s", exc)
 
     # ---------------------------------------------------------------- database
     async def db(self):
@@ -86,6 +170,7 @@ class DesktopState:
                 if jid in self.jobs:
                     del self.jobs[jid]
                     n += 1
+        self.delete_jobs_meta(job_ids)
         return n
 
     def new_job_id(self) -> str:

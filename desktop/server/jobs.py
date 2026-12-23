@@ -118,6 +118,10 @@ class JobReporter(ProgressDisplay):
             dirs.append(path)
             if len(dirs) > 100:
                 del dirs[: len(dirs) - 100]
+            try:
+                self._state.update_job_meta(self._job["job_id"], output_dirs=list(dirs))
+            except Exception:  # noqa: BLE001
+                pass
 
     def on_author(self, nickname: Optional[str] = None, sec_uid: Optional[str] = None) -> None:
         if nickname:
@@ -209,6 +213,7 @@ class DesktopJobManager:
                     database,
                     progress_reporter=reporter,
                     desktop_hints=DesktopHints(),
+                    job_id=job["job_id"],
                 )
                 if result is None:
                     job["status"] = "failed"
@@ -237,6 +242,11 @@ class DesktopJobManager:
                 job["finished_at"] = now_iso()
                 job["updated_at"] = now_iso()
                 self._tasks.pop(job["job_id"], None)
+                if job.get("output_dirs"):
+                    try:
+                        self.state.update_job_meta(job["job_id"], output_dirs=list(job["output_dirs"]))
+                    except Exception:  # noqa: BLE001
+                        pass
                 await self._persist(job)
 
     async def _persist(self, job: Dict[str, Any]) -> None:

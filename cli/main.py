@@ -4,7 +4,7 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from auth import CookieManager
 from cli.desktop_hint import DesktopHints, other_platform
@@ -113,6 +113,7 @@ async def download_url(
     database: Database = None,
     progress_reporter: ProgressDisplay = None,
     desktop_hints: DesktopHints = None,
+    job_id: Optional[str] = None,
 ):
     hints = desktop_hints or DesktopHints()
     if progress_reporter:
@@ -177,6 +178,7 @@ async def download_url(
             retry_handler,
             queue_manager,
             progress_reporter=progress_reporter,
+            job_id=job_id,
         )
 
         if not downloader:

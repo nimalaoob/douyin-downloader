@@ -380,6 +380,152 @@ async function logoutDouyin() {
   return { ok: true };
 }
 
+// ----------------------------------------------------------- path helpers
+// History rows and task records store the download root the engine used.
+// Older rows may hold a relative path (or a relative download root); anchor
+// those to the sidecar's current `path` setting so Explorer can open them.
+async function sidecarDownloadRoot() {
+  try {
+    const info = sidecarInfo || await sidecarReady;
+    const r = await fetch(`http://127.0.0.1:${info.port}/api/v1/settings`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!r.ok) return '';
+    const body = await r.json();
+    const raw = body && body.settings && typeof body.settings.path === 'string' ? body.settings.path.trim() : '';
+    return raw;
+  } catch (_) {
+    return '';
+  }
+}
+
+async function resolveUserPath(p) {
+  let raw = typeof p === 'string' ? p.trim() : '';
+  if (!raw || raw.includes('\0')) return '';
+  raw = raw.replace(/^"(.*)"$/, '$1');
+  let target;
+  if (path.isAbsolute(raw)) {
+    target = path.normalize(raw);
+  } else {
+    let root = await sidecarDownloadRoot();
+    if (!root) root = path.join(userDataDir(), 'Downloaded');
+    if (!path.isAbsolute(root)) root = path.resolve(userDataDir(), root);
+    target = path.resolve(root, raw);
+  }
+  if (fs.existsSync(target)) return target;
+  // Older rows can hold a relative path (0.1.0 stored `str(save_dir)` for a
+  // relative `path: ./Downloaded/`). Try the directories that relative path
+  // may have been resolved against back then before reporting it missing.
+  const candidates = [target];
+  const rawAbs = path.isAbsolute(raw) ? target : null;
+  const bases = [];
+  try { bases.push(path.join(process.resourcesPath, 'sidecar')); } catch (_) { /* ignore */ }
+  try { bases.push(path.dirname(process.execPath)); } catch (_) { /* ignore */ }
+  try { bases.push(userDataDir()); } catch (_) { /* ignore */ }
+  try { bases.push(process.cwd()); } catch (_) { /* ignore */ }
+  for (const base of bases) {
+    if (!base) continue;
+    const candidate = rawAbs || path.resolve(base, raw);
+    if (candidate && !candidates.includes(candidate)) {
+      candidates.push(candidate);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return target;
+}
+
+const MEDIA_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.flv', '.ts', '.mp3', '.m4a', '.aac', '.wav', '.flac', '.jpg', '.jpeg', '.png', '.webp', '.gif']);
+
+function pickMediaInDir(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return null; }
+  const files = [];
+  for (const ent of entries) {
+    if (ent.isFile()) {
+      const ext = path.extname(ent.name).toLowerCase();
+      if (MEDIA_EXTS.has(ext)) {
+        const full = path.join(dir, ent.name);
+        let mtime = 0;
+        try { mtime = fs.statSync(full).mtimeMs; } catch (_) { /* ignore */ }
+        files.push({ full, ext, mtime });
+      }
+    }
+  }
+  if (!files.length) return null;
+  // prefer the video file (newest) over sidecar assets such as covers/audio
+  const videos = files.filter((f) => f.ext !== '.jpg' && f.ext !== '.jpeg' && f.ext !== '.png' && f.ext !== '.webp' && f.ext !== '.gif' && f.ext !== '.mp3' && f.ext !== '.m4a' && f.ext !== '.aac' && f.ext !== '.wav' && f.ext !== '.flac');
+  const pool = videos.length ? videos : files;
+  pool.sort((a, b) => b.mtime - a.mtime);
+  return pool[0].full;
+}
+
+async function openTarget(p) {
+  if (!p || !String(p).trim()) return { ok: false, error: '路径为空：该记录没有保存路径' };
+  let target;
+  try { target = await resolveUserPath(p); } catch (_) { target = ''; }
+  if (!target) return { ok: false, error: '路径无效' };
+  let stat = null;
+  try { stat = fs.statSync(target); } catch (_) { stat = null; }
+  if (!stat) return { ok: false, error: `路径不存在：${target}`, path: target };
+  try {
+    const err = await shell.openPath(target);
+    if (err) return { ok: false, error: `打开失败：${err}`, path: target };
+    return { ok: true, path: target };
+  } catch (err) {
+    return { ok: false, error: `打开失败：${String((err && err.message) || err)}`, path: target };
+  }
+}
+
+async function revealTarget(p) {
+  if (!p || !String(p).trim()) return { ok: false, error: '路径为空：该记录没有保存路径' };
+  let target;
+  try { target = await resolveUserPath(p); } catch (_) { target = ''; }
+  if (!target) return { ok: false, error: '路径无效' };
+  let stat = null;
+  try { stat = fs.statSync(target); } catch (_) { stat = null; }
+  if (!stat) return { ok: false, error: `路径不存在：${target}`, path: target };
+  try {
+    if (stat.isDirectory()) {
+      // select the folder itself inside its parent; fall back to opening it
+      shell.showItemInFolder(target);
+      const parent = path.dirname(target);
+      if (!fs.existsSync(parent)) {
+        const err = await shell.openPath(target);
+        if (err) return { ok: false, error: `无法在文件夹中显示：${err}`, path: target };
+      }
+    } else {
+      shell.showItemInFolder(target);
+    }
+    return { ok: true, path: target };
+  } catch (err) {
+    return { ok: false, error: `无法在文件夹中显示：${String((err && err.message) || err)}`, path: target };
+  }
+}
+
+async function openMediaTarget(p) {
+  if (!p || !String(p).trim()) return { ok: false, error: '路径为空：该记录没有保存路径' };
+  let target;
+  try { target = await resolveUserPath(p); } catch (_) { target = ''; }
+  if (!target) return { ok: false, error: '路径无效' };
+  let stat = null;
+  try { stat = fs.statSync(target); } catch (_) { stat = null; }
+  if (!stat) return { ok: false, error: `文件不存在：${target}`, path: target };
+  let file = target;
+  if (stat.isDirectory()) {
+    const picked = pickMediaInDir(target);
+    if (!picked) return { ok: false, error: '该文件夹里没有可播放的视频文件', path: target };
+    file = picked;
+  }
+  try {
+    const err = await shell.openPath(file);
+    if (err) return { ok: false, error: `调用默认播放器失败：${err}`, path: file };
+    return { ok: true, path: file };
+  } catch (err) {
+    return { ok: false, error: `调用默认播放器失败：${String((err && err.message) || err)}`, path: file };
+  }
+}
+
 // ---------------------------------------------------------------------- IPC
 function registerIpc() {
   ipcMain.handle('app:info', () => ({
@@ -404,13 +550,13 @@ function registerIpc() {
   });
 
   ipcMain.handle('shell:openPath', async (_evt, p) => {
-    if (!p) return 'empty path';
-    try { return await shell.openPath(p); } catch (err) { return String(err); }
+    return openTarget(p);
   });
-  ipcMain.handle('shell:showItemInFolder', (_evt, p) => {
-    if (!p) return false;
-    shell.showItemInFolder(p);
-    return true;
+  ipcMain.handle('shell:showItemInFolder', async (_evt, p) => {
+    return revealTarget(p);
+  });
+  ipcMain.handle('shell:openMedia', async (_evt, p) => {
+    return openMediaTarget(p);
   });
   ipcMain.handle('shell:openExternal', (_evt, url) => {
     if (/^https?:\/\//i.test(String(url || ''))) shell.openExternal(url);

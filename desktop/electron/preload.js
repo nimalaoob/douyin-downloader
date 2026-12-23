@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('douzy', {
     chooseFolder: (p) => ipcRenderer.invoke('dialog:chooseFolder', p),
     openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
     showItemInFolder: (p) => ipcRenderer.invoke('shell:showItemInFolder', p),
+    openMedia: (p) => ipcRenderer.invoke('shell:openMedia', p),
     openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
     onLoginResult: (cb) => {
       const h = (_evt, res) => cb(res);

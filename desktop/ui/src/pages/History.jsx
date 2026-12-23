@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, shellApi } from '../api.js';
 
 function fmtDate(ts) {
   if (!ts) return '';
@@ -34,6 +34,22 @@ export default function History({ push, loggedIn }) {
 
   const selIds = Object.keys(selected).filter((k) => selected[k]);
   const totalPages = Math.max(1, Math.ceil((data.total || 0) / 30));
+
+  const reveal = async (it) => {
+    if (!it.file_path) return push('该记录没有保存路径', 'bad');
+    const res = await shellApi.showItemInFolder(it.file_path);
+    if (!res.ok) push(res.error || '在文件夹中显示失败', 'bad');
+  };
+  const openItem = async (it) => {
+    if (!it.file_path) return push('该记录没有保存路径', 'bad');
+    const res = await shellApi.openPath(it.file_path);
+    if (!res.ok) push(res.error || '打开失败', 'bad');
+  };
+  const playItem = async (it) => {
+    if (!it.file_path) return push('该记录没有保存路径', 'bad');
+    const res = await shellApi.openMedia(it.file_path);
+    if (!res.ok) push(res.error || '调用默认播放器失败', 'bad');
+  };
 
   const removeSelected = async () => {
     if (!selIds.length) return;
@@ -97,8 +113,9 @@ export default function History({ push, loggedIn }) {
                 <div className="muted ellipsis mono" style={{ fontSize: 11 }} title={it.file_path}>{it.file_path}</div>
               </div>
               <div className="row" style={{ flex: 'none' }}>
-                <button className="btn small ghost" onClick={() => window.douzy && window.douzy.app.showItemInFolder(it.file_path)}>在文件夹中显示</button>
-                <button className="btn small ghost" onClick={() => window.douzy && window.douzy.app.openPath(it.file_path)}>打开</button>
+                <button className="btn small ghost" onClick={() => reveal(it)}>在文件夹中显示</button>
+                <button className="btn small ghost" onClick={() => openItem(it)}>打开</button>
+                <button className="btn small ghost" onClick={() => playItem(it)}>播放</button>
               </div>
             </div>
           ))}
